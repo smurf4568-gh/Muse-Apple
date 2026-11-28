@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.DS_Store
+*.log
+*.pem
+*.key
+.cloudflared/
+credentials.json
+deploy/cloudflared-muse.yml
+deploy/install-cloudflare.sh
