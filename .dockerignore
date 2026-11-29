@@ -1,4 +1,5 @@
 *
 !requirements.txt
+!requirements.lock
 !muse_icloud/
 !muse_icloud/*.py

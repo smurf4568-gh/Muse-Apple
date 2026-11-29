@@ -1,6 +1,7 @@
 """Calendar discovery and conditional CalDAV operations for iCloud."""
 
 import base64
+import logging
 import re
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import unquote, urljoin, urlsplit
@@ -15,6 +16,7 @@ from pydantic import BaseModel, Field
 DAV = {"d": "DAV:", "c": "urn:ietf:params:xml:ns:caldav"}
 ROOT = "https://caldav.icloud.com/"
 UTC = timezone.utc
+logger = logging.getLogger("uvicorn.error")
 
 
 class EventRef(BaseModel):
@@ -89,6 +91,7 @@ class CalendarStore:
         for _ in range(5):
             url = apple_url(ROOT, url)
             with self.client.stream(method, url, content=body, headers=headers) as response:
+                logger.info("iCloud Calendar %s returned %s", method, response.status_code)
                 if response.status_code in {301, 302, 307, 308} and "location" in response.headers:
                     url = apple_url(url, response.headers["location"])
                     continue

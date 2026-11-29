@@ -1,4 +1,4 @@
-mcp>=1.26,<2
+mcp>=1.30,<2
 certifi
 icalendar>=6,<8
 defusedxml>=0.7,<1

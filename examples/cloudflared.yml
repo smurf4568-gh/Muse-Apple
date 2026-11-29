@@ -1,0 +1,6 @@
+tunnel: REPLACE_WITH_TUNNEL_UUID
+credentials-file: /path/to/REPLACE_WITH_TUNNEL_UUID.json
+ingress:
+  - hostname: icloud.example.org
+    service: http://127.0.0.1:8000
+  - service: http_status:404

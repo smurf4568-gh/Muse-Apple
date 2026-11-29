@@ -1,71 +1,182 @@
-# iCloud Mail and Calendar for Meta Muse
+# iCloud Mail and Calendar MCP connector
 
-A self-hosted, single-account MCP connector for Meta Muse. It uses iCloud IMAP and SMTP for mail and CalDAV for calendars. Muse connects over HTTPS using OAuth. The Apple app-specific password stays on your connector host.
+Self-host one Apple account's Mail and Calendar tools for Meta Muse or another remote MCP client. The connector uses iCloud IMAP, SMTP and CalDAV. Clients connect over Streamable HTTP with OAuth. Your Apple app-specific password stays on the connector host.
 
-| Access | Tools |
+| Access | What the connector can do |
 | --- | --- |
-| Read mail | List folders, search mail, and read message bodies and attachment names |
-| Write mail | Save drafts, mark messages read or unread, move messages, and send plain-text mail |
-| Read calendars | List calendars, find events in a time window, and read individual event resources |
-| Write calendars | Create, reschedule, edit, and delete standalone events |
+| Mail read | List folders, search messages, and read message bodies and attachment names |
+| Mail write | Save plain-text drafts and set read or unread status |
+| Calendar read | List calendars, query a time range, and fetch an event |
+| Calendar write | Create and edit standalone events, including all-day events |
+| One-time approval | Send email, move a message, or delete a standalone calendar event after the owner approves the specific action |
 
-Sending email contacts recipients immediately. Mail moves can send a message to the Trash. Calendar reads include recurring occurrences when expanded by iCloud. Calendar writes support standalone events without attendees, including all-day events. Mail reads include up to 200 KB of the raw message and return attachment metadata. Outgoing mail supports To, Cc and Bcc and sends plain text.
+Mail reads return up to 200 KB of the raw message and attachment metadata. Sending supports plain-text bodies and To, Cc and Bcc. Calendar reads can show recurring occurrences expanded by iCloud. Calendar writes support standalone events without attendees. Use a separate deployment for each Apple account.
 
-## Configure and run
+## 1. Gather your settings
 
-1. Enable iCloud Mail and Calendar for your Apple Account. Generate an app-specific password with your two-factor-enabled Apple Account. [Apple instructions](https://support.apple.com/en-gb/102654)
-2. Copy `.env.example` to `.env` on the host and fill in the values. Generate the owner key with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. This key is for the connector's sign-in page. Set `ICLOUD_MAIL_ADDRESS` to your primary iCloud mailbox address and `ICLOUD_APP_PASSWORD` to the app-specific password. Set `ICLOUD_CALDAV_USERNAME` to your Apple Account email if it differs from the mailbox address. IMAP defaults to the part before `@`. Apple also documents trying the full mailbox address, which you can set as `ICLOUD_IMAP_USERNAME`. [Apple mail server settings](https://support.apple.com/en-gb/102525)
-3. Choose a publicly reachable HTTPS hostname for `PUBLIC_ORIGIN`. Run the connector behind your HTTPS reverse proxy, preserving the public `Host` and forwarding all paths, including `/.well-known/*`. Keep the backend port private. Use one server process because OAuth registrations and grants live in memory.
+- Choose an HTTPS hostname such as `icloud.example.org`. Use this same hostname in DNS, your proxy or tunnel, and `PUBLIC_ORIGIN`.
+- For Cloudflare Tunnel, use a domain managed by Cloudflare and a machine that can run `cloudflared`. For direct hosting, use a host that can serve your domain over HTTPS.
+- Use Python 3.12 or Docker. The host needs outbound access to iCloud IMAP on TCP 993, SMTP on TCP 587, and CalDAV over HTTPS on TCP 443.
+- Enable iCloud Mail and Calendar. With two-factor authentication enabled, sign in to your Apple Account and choose **Sign-In and Security → App-Specific Passwords**. Generate a password for this deployment. [Apple’s password instructions](https://support.apple.com/en-gb/102654) · [Apple’s Mail server settings](https://support.apple.com/en-gb/102525)
+- Obtain the exact OAuth callback URL from the MCP client’s settings, official documentation, or administrator. Each callback needs HTTPS and must include its full path, trailing slash if used, and any fixed query string. If the client doesn’t expose its callback, ask its operator for the value or ask the client to report the exact `redirect_uris` it submitted. Verify ownership before allowlisting it. The connector rejects unapproved callbacks.
 
-With Python 3.12 or later:
+Copy the template and generate a separate owner key:
+
+```sh
+cp .env.example .env
+chmod 600 .env
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+```
+
+Edit `.env` on the connector host. Use plain values for compatibility with both Uvicorn and Docker’s `--env-file`.
+
+| Setting | Value |
+| --- | --- |
+| `PUBLIC_ORIGIN` | HTTPS origin, for example `https://icloud.example.org`. Leave off `/mcp`. |
+| `OAUTH_REDIRECT_URIS` | Space-separated list of verified client callbacks. These belong to the clients. |
+| `CONNECTOR_OWNER_KEY` | The random key generated above. Enter it on the connector’s HTTPS consent or approval page. |
+| `ICLOUD_MAIL_ADDRESS` | Primary iCloud mailbox address used for sending. |
+| `ICLOUD_APP_PASSWORD` | The app-specific password generated by Apple. |
+| `ICLOUD_IMAP_USERNAME` | Optional. Defaults to the part of the mailbox address before `@`. Try the full mailbox address if IMAP authentication fails. |
+| `ICLOUD_CALDAV_USERNAME` | Optional. Set it to the Apple Account email if it differs from the mailbox address. |
+
+Keep `.env` out of Git and backups shared with other people. Configure the key and Apple password on the host. Enter the owner key on the connector’s page when prompted.
+
+## 2. Start the connector
+
+Run a single process. OAuth clients, grants and pending approvals live in memory. Restarting clears them and clients need to reconnect. For unattended hosting, supervise the process with your OS service manager or run the Docker container with a restart policy.
+
+### Python
 
 ```sh
 python3.12 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-chmod 600 .env
-set -a
-. ./.env
-set +a
-.venv/bin/uvicorn muse_icloud.server:create_server --factory --host 127.0.0.1 --port 8000 --no-access-log
+.venv/bin/python -m pip install -r requirements.txt -c requirements.lock
+.venv/bin/python -m uvicorn muse_icloud.server:create_server --factory \
+  --env-file .env --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-With Docker, run the container on the same host as the HTTPS reverse proxy:
+### Docker
+
+Run the container on the same host as the tunnel agent or reverse proxy:
 
 ```sh
 docker build -t muse-icloud .
-docker run --rm --env-file .env -p 127.0.0.1:8000:8000 muse-icloud
+docker run -d --name muse-icloud --restart unless-stopped \
+  --env-file .env -p 127.0.0.1:8000:8000 muse-icloud
 ```
 
-For example, with Caddy on the same host:
+With either option, check the backend from the host. Use your public hostname in the Host header:
 
-```text
-icloud.example.org {
-    reverse_proxy 127.0.0.1:8000
-}
+```sh
+curl -fsS -H 'Host: icloud.example.org' http://127.0.0.1:8000/health
 ```
 
-Treat the host and TLS proxy as trusted with access to personal information. Keep request body, Authorization header, and OAuth URL logging disabled. The application stores OAuth grants in memory and discards them on restart. Access tokens expire after one hour and refresh grants after 30 days. Reconnect after a restart or grant expiration. To immediately cut off all access, stop the server. Revoke the Apple app-specific password in your Apple Account when retiring the connector.
+Expect `{"status":"ok"}`. This verifies the service can start. Apple authentication is checked when you call a tool.
 
-## Connect Muse
+## 3. Publish the HTTPS endpoint
 
-Ask Muse to create a Custom Connector using the following details. [Meta Help Centre](https://www.meta.com/en-gb/help/superintelligence/1687253048996149/)
+Choose one hosting method. In both cases, publish the whole hostname and keep port 8000 private. OAuth discovery, registration, consent, and approval use paths outside `/mcp`. Preserve the public Host header and Authorization headers, and forward query strings without logging them.
+
+### Option A. Cloudflare Tunnel
+
+1. In the Cloudflare dashboard, open **Networking → Tunnels**. Reuse a tunnel connected to the host running the connector, or create one and follow Cloudflare’s install instructions for that host.
+2. In the tunnel’s routes, add a **Published application** with hostname `icloud.example.org`, service type **HTTP**, and service address `127.0.0.1:8000`. Leave the path empty. The dashboard creates the DNS record for the hostname.
+3. Confirm the tunnel is healthy. Use the connector’s OAuth for this route. An interactive Cloudflare Access or bot challenge in front of the route can prevent MCP clients from reaching discovery and registration. [Cloudflare Tunnel setup](https://developers.cloudflare.com/tunnel/get-started/) · [Published applications](https://developers.cloudflare.com/tunnel/concepts/routing/)
+
+If you manage an existing tunnel through a local YAML file, merge the hostname and service entry from [the sample](examples/cloudflared.yml) above its fallback rule. Keep the live tunnel UUID and credential file, validate your configuration, then create the DNS route and restart your existing tunnel process. Replace the example arguments with your real configuration path, tunnel name or UUID, and hostname:
+
+```sh
+cloudflared tunnel --config /path/to/config.yml ingress validate
+cloudflared tunnel route dns YOUR_TUNNEL icloud.example.org
+```
+
+The tunnel credential JSON or token belongs on the machine running `cloudflared`. [Cloudflare’s locally managed configuration reference](https://developers.cloudflare.com/tunnel/features/locally-managed-tunnels/configuration-file/)
+
+### Option B. Your own HTTPS domain and reverse proxy
+
+1. Point your hostname at the server with an A record, an AAAA record if IPv6 is configured, or a CNAME where your hosting provider requires it.
+2. Keep the connector on loopback. Install Caddy on the same host, allow inbound TCP 80 and 443 for automatic HTTPS, and use the [example Caddyfile](examples/Caddyfile) with your own hostname:
+
+   ```caddyfile
+   icloud.example.org {
+       reverse_proxy 127.0.0.1:8000
+   }
+   ```
+
+3. Validate and load your Caddyfile. For a new foreground Caddy process, use the commands below. With an existing Caddy service, merge the site block into its active configuration and reload that service. Caddy obtains and renews the public certificate for eligible hostnames. With a different reverse proxy, configure a valid TLS certificate and proxy the entire hostname to `http://127.0.0.1:8000` without rewriting paths. [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https) · [Caddy reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)
+
+   ```sh
+   caddy validate --config /path/to/Caddyfile --adapter caddyfile
+   caddy run --config /path/to/Caddyfile --adapter caddyfile
+   ```
+
+Behind either proxy, Uvicorn should trust forwarded addresses only from the actual proxy address. The Python command above uses Uvicorn’s default loopback trust. For Docker, configure `FORWARDED_ALLOW_IPS` for the actual trusted proxy peer seen by the container if you need per-client OAuth rate limits. If forwarded addresses aren’t trusted, clients behind the same proxy may share a limit.
+
+## 4. Verify discovery and connect your MCP client
+
+From a machine outside the connector host, replace the example origin and run:
+
+```sh
+origin=https://icloud.example.org
+curl -fsS "$origin/health"
+curl -i "$origin/mcp"
+curl -fsS "$origin/.well-known/oauth-protected-resource/mcp"
+curl -fsS "$origin/.well-known/oauth-authorization-server"
+```
+
+Check that health returns `{"status":"ok"}`, unauthenticated `/mcp` returns HTTP 401 with a `WWW-Authenticate: Bearer` discovery challenge, and both metadata URLs return JSON describing your public origin. The authorization metadata includes the dynamic client registration endpoint at `/register`.
+
+### Meta Muse
+
+Ask Muse to create a Custom Connector. Use your own public URL. [Meta’s Custom Connector instructions](https://www.meta.com/en-gb/help/superintelligence/1687253048996149/)
 
 ```text
-Connect to my remote MCP server as a Custom Connector.
-Name: iCloud Mail and Calendar
-Transport: Streamable HTTP
+Create a Custom Connector called iCloud Mail and Calendar.
 URL: https://icloud.example.org/mcp
+Transport: Streamable HTTP
 Authentication: OAuth with dynamic client registration
 ```
 
-Enter the generated owner key on your own connector's HTTPS consent page. Tick the write box if you want Muse to make changes. The default grant is read-only. Muse receives the contents returned by its tool calls. Try listing mail folders and calendars first, then create a draft or a test calendar event to verify writes.
+On the connector’s consent page, check the hostname and displayed callback, then enter your owner key. Start with read-only consent. Ask Muse to list your iCloud mail folders and calendars. To enable writes, reconnect and authorize the scope you need. Test ordinary writes first by saving a draft or creating a test calendar event.
 
-For mail search pagination, pass the returned `next_before_uid` back as `before_uid`. Keep each mail message reference together because folder, UID and UIDVALIDITY jointly identify it. For calendar edits or deletions, call `calendar_get_event` first and pass back its `ref`. The connector uses an ETag to catch concurrent edits. If a write times out, check iCloud before retrying, especially when sending or creating items.
+### Other MCP clients
 
-## Verify
+Add a remote server with these settings:
+
+| Field | Value |
+| --- | --- |
+| Server URL | `https://icloud.example.org/mcp` |
+| Transport | Streamable HTTP |
+| Authentication | OAuth authorization code with PKCE and dynamic client registration |
+| Redirect | The verified HTTPS callback already listed in `OAUTH_REDIRECT_URIS` |
+
+The client should discover OAuth from the 401 response, register, open the consent page, and list tools after authorization. Clients with loopback-only HTTP callbacks need a client-supported HTTPS callback before they can connect. Using an MCP debugger follows the same callback requirement. [MCP Inspector documentation](https://modelcontextprotocol.io/docs/tools/inspector)
+
+## Permissions and operation
+
+- **Read-only** is the default. **Write** allows drafts, read status changes, and standalone calendar edits. You can separately let the client request one-time approval for email sends, mail moves, and event deletions.
+- A sensitive action returns an approval link. Open it on the connector’s public origin, review the exact action, enter your owner key, and select **Approve once** or **Deny**. Approval links expire after five minutes or when the originating access token changes. Approved sends contact recipients immediately. Keep approval links private.
+- Access tokens last up to one hour and refresh grants last up to 30 days. Reuse of a rotated refresh token revokes the grant. To cut off every client immediately, stop the connector. Revoke the Apple app-specific password when retiring the deployment.
+- The MCP client receives data returned by tool calls. The connector logs connection methods, fixed paths and response statuses. Keep generic HTTP access logs, request bodies, Authorization headers and query strings out of diagnostics.
+- For mail search pagination, reuse `next_before_uid` as `before_uid`. Keep the full mail reference together. For event edits or deletions, call `calendar_get_event` and use its current ETag. After an uncertain write, check iCloud before retrying.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Local health returns 400 | Use the configured public hostname in the Host header. |
+| Public health fails or returns 502 | Check the local listener, tunnel or proxy service, DNS record, and origin port. |
+| Public health works but MCP won’t connect | Check the 401 challenge and both discovery URLs. An HTML response can indicate an interactive gateway challenge or a hostname routed to another service. |
+| `POST /register` returns 400 | Compare the client’s submitted redirect URIs with the exact approved URLs. Check protocol support and dynamic registration settings in the client. |
+| No `POST /register` appears | Inspect the connector process output for discovery requests and check that the external client can reach the endpoint without an interstitial. |
+| `429 Too Many Requests` | Wait for the `Retry-After` period and check whether the proxy forwards trusted client addresses. |
+| Mail or calendars fail after consent | Check the Apple app-specific password, username overrides, enabled iCloud services and host egress. Try mail folders and calendars separately to isolate IMAP and CalDAV. |
+| Connection fails after a restart | Reconnect the custom connector so it registers again and receives a fresh grant. |
+
+Run the local suite from the project directory:
 
 ```sh
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-The local test exercises OAuth registration, PKCE, tool discovery, and write permissions with a mocked iCloud operation. After deploying, `GET /health` checks the server and an unauthenticated request to `/mcp` should return HTTP 401 with an OAuth discovery challenge. Live iCloud and Muse verification requires a configured Apple Account and a public HTTPS endpoint.
+These tests cover OAuth, tool discovery, scope enforcement, and approval using mocked iCloud operations. A live check requires the host’s Apple credentials and a reachable HTTPS endpoint.
