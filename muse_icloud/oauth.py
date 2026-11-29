@@ -25,6 +25,8 @@ READ = "icloud:read"
 WRITE = "icloud:write"
 SENSITIVE = "icloud:sensitive"
 GRANT_SECONDS = 30 * 86400
+MAX_UNAPPROVED_CLIENTS = 128
+MAX_PENDING_PER_CLIENT = 3
 FORM_HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
@@ -72,12 +74,13 @@ class OwnerOAuth:
             raise RegistrationError("invalid_redirect_uri", "The callback is not approved for this connector.")
         approved = self.grants.keys() | {code.client_id for code in self.codes.values()}
         unapproved = [client_id for client_id in self.clients if client_id not in approved]
-        if len(unapproved) >= 128:
+        if len(unapproved) >= MAX_UNAPPROVED_CLIENTS:
             waiting = {entry[0] for entry in self.pending.values()}
-            oldest_idle = next((client_id for client_id in unapproved if client_id not in waiting), None)
-            if oldest_idle is None:
-                raise RegistrationError("invalid_client_metadata", "Connector registration capacity reached.")
-            del self.clients[oldest_idle]
+            # Prefer idle clients, but keep registration available if every slot has a pending sign-in.
+            evicted = next((client_id for client_id in unapproved if client_id not in waiting), unapproved[0])
+            del self.clients[evicted]
+            for ticket in [ticket for ticket, entry in self.pending.items() if entry[0] == evicted]:
+                del self.pending[ticket]
         self.clients[client_info.client_id] = (client_info, time.time() + 900)
 
     async def authorize(self, client, params):
@@ -86,15 +89,9 @@ class OwnerOAuth:
             raise AuthorizeError("invalid_request", "Unexpected resource URL.")
         if str(params.redirect_uri) not in self.callbacks:
             raise AuthorizeError("invalid_request", "The callback is not approved for this connector.")
-        if sum(entry[0] == client.client_id for entry in self.pending.values()) >= 3:
+        if sum(entry[0] == client.client_id for entry in self.pending.values()) >= MAX_PENDING_PER_CLIENT:
             raise AuthorizeError("temporarily_unavailable", "Too many sign-in requests for this client.")
-        if len(self.pending) >= 384:
-            expendable = None
-            if client.client_id in self.grants:
-                expendable = next((ticket for ticket, entry in self.pending.items() if entry[0] not in self.grants), None)
-            if expendable is None:
-                raise AuthorizeError("temporarily_unavailable", "Try again in a few minutes.")
-            del self.pending[expendable]
+        # Unapproved clients are bounded by registration. Each approved client has its own ticket limit.
         ticket = secrets.token_urlsafe(32)
         if params.scopes is None:
             params = params.model_copy(update={"scopes": (client.scope or READ).split()})

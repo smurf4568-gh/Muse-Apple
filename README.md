@@ -2,6 +2,8 @@
 
 Self-host one Apple account's Mail and Calendar tools for Meta Muse or another remote MCP client. The connector uses iCloud IMAP, SMTP and CalDAV. Clients connect over Streamable HTTP with OAuth. Your Apple app-specific password stays on the connector host.
 
+If the connector is already running at a public HTTPS URL, skip to [Enable the connector in Meta Muse](#enable-the-connector-in-meta-muse).
+
 | Access | What the connector can do |
 | --- | --- |
 | Mail read | List folders, search messages, and read message bodies and attachment names |
@@ -126,18 +128,22 @@ curl -fsS "$origin/.well-known/oauth-authorization-server"
 
 Check that health returns `{"status":"ok"}`, unauthenticated `/mcp` returns HTTP 401 with a `WWW-Authenticate: Bearer` discovery challenge, and both metadata URLs return JSON describing your public origin. The authorization metadata includes the dynamic client registration endpoint at `/register`.
 
-### Meta Muse
+### Enable the connector in Meta Muse
 
-Ask Muse to create a Custom Connector. Use your own public URL. [Meta’s Custom Connector instructions](https://www.meta.com/en-gb/help/superintelligence/1687253048996149/)
+1. Make sure the connector is running and the public checks above pass. Add Muse's verified HTTPS OAuth callback to `OAUTH_REDIRECT_URIS` on the connector host. If you're unsure which URL Muse uses, ask it for the exact `redirect_uris` value it submits and verify it before adding it. Restart or recreate the running service with the updated environment.
+2. Open a Muse chat and paste the prompt below, replacing the example URL with your public HTTPS endpoint, including `/mcp`. [Meta’s Custom Connector instructions](https://www.meta.com/en-gb/help/superintelligence/1687253048996149/)
 
-```text
-Create a Custom Connector called iCloud Mail and Calendar.
-URL: https://icloud.example.org/mcp
-Transport: Streamable HTTP
-Authentication: OAuth with dynamic client registration
-```
+   ```text
+   Create and connect a Custom Connector named iCloud Mail and Calendar for
+   the MCP server at https://icloud.example.org/mcp. Use Streamable HTTP and
+   OAuth with PKCE and dynamic client registration. Open the sign-in page
+   so I can authorize the connection.
+   ```
 
-On the connector’s consent page, check the hostname and displayed callback, then enter your owner key. Start with read-only consent. Ask Muse to list your iCloud mail folders and calendars. To enable writes, reconnect and authorize the scope you need. Test ordinary writes first by saving a draft or creating a test calendar event.
+3. Follow Muse's sign-in prompt. On the **Connect iCloud** page, verify that the browser is on your connector's HTTPS hostname and that the displayed callback matches the URL you approved. Enter your `CONNECTOR_OWNER_KEY` on that page and select **Authorize**. Leave the optional permissions unchecked for read-only access. Keep the Apple app-specific password in the connector host's environment.
+4. Return to Muse and ask it to use **iCloud Mail and Calendar** to list your iCloud mail folders and calendars. Seeing results from both confirms that Muse can access both services. Manage or disconnect the connection under **Settings → Connectors**. [Meta Help Centre](https://www.meta.com/en-gb/help/superintelligence/1687253048996149/)
+
+To enable writes later, reconnect and select the permissions you need on the consent page. Test ordinary writes by saving a draft or creating a test calendar event. If Muse reports `invalid_redirect_uri`, compare its submitted callback with the exact URL in `OAUTH_REDIRECT_URIS`, including the path, trailing slash and any fixed query string, then retry.
 
 ### Other MCP clients
 

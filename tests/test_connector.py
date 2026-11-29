@@ -68,6 +68,28 @@ class ConnectorTest(unittest.TestCase):
             self.assertEqual(self.http.head("/authorize").status_code, 400)
         self.assertEqual(self.http.get("/authorize").status_code, 429)
 
+    def test_pending_signins_do_not_block_new_registration(self):
+        with patch("muse_icloud.oauth.MAX_UNAPPROVED_CLIENTS", 2):
+            _, existing = self.authorize()
+            pending = []
+            for _ in range(2):
+                registration = self.register(CALLBACK)
+                self.assertIn(registration.status_code, (200, 201), registration.text)
+                challenge = base64.urlsafe_b64encode(hashlib.sha256(os.urandom(32)).digest()).decode().rstrip("=")
+                response = self.http.get("/authorize", params={
+                    "client_id": registration.json()["client_id"], "redirect_uri": CALLBACK,
+                    "response_type": "code", "code_challenge": challenge, "code_challenge_method": "S256",
+                    "scope": "icloud:read", "resource": f"{ORIGIN}/mcp",
+                })
+                self.assertIn(response.status_code, (302, 303), response.text)
+                pending.append(response.headers["location"])
+                self.assertEqual(self.http.get(pending[-1]).status_code, 200)
+
+            self.authorize()
+            self.assertEqual(self.http.get(pending[0]).status_code, 400)
+            self.assertEqual(self.http.get(pending[1]).status_code, 200)
+            self.assertTrue(self.rpc(self.http, existing["access_token"], "tools/list", {})["tools"])
+
     def test_refresh_reuse_kills_rotated_grant(self):
         client_id, original = self.authorize()
         data = {"grant_type": "refresh_token", "client_id": client_id, "refresh_token": original["refresh_token"]}
